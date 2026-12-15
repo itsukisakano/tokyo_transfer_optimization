@@ -142,7 +142,12 @@ def train_and_evaluate(
 
     positive_samples = int((y > 0).sum())
     total_samples = len(df)
-    is_ml_ready = total_samples >= 500 and positive_samples >= 20
+    # 気象モデルの学習可否は「天気が原因の正例」で判定する（非気象の正例では天候との関係を学べない）
+    if "cause_category" in df.columns:
+        weather_positive_samples = int(((y > 0) & (df["cause_category"] == "weather")).sum())
+    else:
+        weather_positive_samples = 0
+    is_ml_ready = total_samples >= 500 and weather_positive_samples >= 20
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
     model = RandomForestRegressor(n_estimators=100, max_depth=6, random_state=42)
@@ -150,6 +155,8 @@ def train_and_evaluate(
 
     preds = model.predict(X_test)
     mae = float(mean_absolute_error(y_test, preds))
+    # 全行 0 と予測した場合の MAE（モデルがこれを下回らなければ学習の意味がない）
+    baseline_mae = float(mean_absolute_error(y_test, [0.0] * len(y_test)))
 
     model_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(model, model_path)
@@ -158,7 +165,9 @@ def train_and_evaluate(
         "total_samples": total_samples,
         "excluded_non_weather_samples": excluded_count,
         "positive_delay_samples": positive_samples,
+        "weather_positive_samples": weather_positive_samples,
         "mae": round(mae, 3),
+        "baseline_mae": round(baseline_mae, 3),
         "is_ml_ready": is_ml_ready,
         "feature_cols": FEATURE_COLS,
     }
