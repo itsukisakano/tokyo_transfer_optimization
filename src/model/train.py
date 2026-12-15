@@ -6,6 +6,8 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error
 from sklearn.model_selection import train_test_split
 
+from src.collector.fetch_odpt import is_negated_delay_text, normalize_text
+
 RAW_PARQUET_PATH = Path("data/raw/tokyo_transit_weather.parquet")
 MODEL_OUTPUT_PATH = Path("models/delay_model.joblib")
 METADATA_OUTPUT_PATH = Path("models/model_metadata.json")
@@ -66,11 +68,31 @@ def _is_non_weather_incident(row: pd.Series) -> bool:
     return any(kw in text for kw in NON_WEATHER_KEYWORDS)
 
 
+SUSPENSION_TARGET_KEYWORDS = ["見合わせ", "運休", "不通"]
+DELAY_STATUS_KEYWORDS = ["遅延", "遅れ", "ダイヤ乱れ"]
+
+
 def _extract_target_delay(row: pd.Series) -> float:
-    text = _get_status_text(row)
-    if any(k in text for k in ["見合わせ", "運休", "不通"]):
+    """status_ja / cause_category / estimated_delay_min を根拠にラベルを決める。
+
+    「現在、１５分以上の遅延はありません」のような平常時の否定文は正例にしない。
+    """
+    status = normalize_text(row.get("status_ja"))
+    text = normalize_text(row.get("text_ja"))
+    cause = str(row.get("cause_category") or "")
+    delay_min = pd.to_numeric(row.get("estimated_delay_min"), errors="coerce")
+    delay_min = 0.0 if pd.isna(delay_min) else float(delay_min)
+
+    status_says_delay = any(k in status for k in DELAY_STATUS_KEYWORDS)
+
+    # 平常運転、または異常を示す status がないまま遅延を否定している文は負例
+    if "平常" in status or cause == "normal":
+        return 0.0
+    if is_negated_delay_text(text) and not status_says_delay:
+        return 0.0
+    if delay_min >= 999 or any(k in status or k in text for k in SUSPENSION_TARGET_KEYWORDS):
         return 60.0
-    if "遅延" in text:
+    if delay_min > 0 or status_says_delay or any(k in text for k in DELAY_STATUS_KEYWORDS):
         return 15.0
     return 0.0
 
@@ -97,11 +119,16 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
     return feat[FEATURE_COLS]
 
 
-def train_and_evaluate() -> dict:
-    if not RAW_PARQUET_PATH.exists():
-        raise FileNotFoundError(f"Dataset not found: {RAW_PARQUET_PATH}")
+def train_and_evaluate(
+    data_path: Path = RAW_PARQUET_PATH,
+    model_path: Path = MODEL_OUTPUT_PATH,
+    metadata_path: Path = METADATA_OUTPUT_PATH,
+) -> dict:
+    data_path, model_path, metadata_path = Path(data_path), Path(model_path), Path(metadata_path)
+    if not data_path.exists():
+        raise FileNotFoundError(f"Dataset not found: {data_path}")
 
-    df = pd.read_parquet(RAW_PARQUET_PATH)
+    df = pd.read_parquet(data_path)
     if "weather_source" in df.columns:
         df = df[df["weather_source"] != "unavailable"].copy()
 
@@ -115,7 +142,12 @@ def train_and_evaluate() -> dict:
 
     positive_samples = int((y > 0).sum())
     total_samples = len(df)
-    is_ml_ready = total_samples >= 500 and positive_samples >= 20
+    # 気象モデルの学習可否は「天気が原因の正例」で判定する（非気象の正例では天候との関係を学べない）
+    if "cause_category" in df.columns:
+        weather_positive_samples = int(((y > 0) & (df["cause_category"] == "weather")).sum())
+    else:
+        weather_positive_samples = 0
+    is_ml_ready = total_samples >= 500 and weather_positive_samples >= 20
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
     model = RandomForestRegressor(n_estimators=100, max_depth=6, random_state=42)
@@ -123,22 +155,34 @@ def train_and_evaluate() -> dict:
 
     preds = model.predict(X_test)
     mae = float(mean_absolute_error(y_test, preds))
+    # 全行 0 と予測した場合の MAE（モデルがこれを下回らなければ学習の意味がない）
+    baseline_mae = float(mean_absolute_error(y_test, [0.0] * len(y_test)))
 
-    MODEL_OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(model, MODEL_OUTPUT_PATH)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model, model_path)
 
     metadata = {
         "total_samples": total_samples,
         "excluded_non_weather_samples": excluded_count,
         "positive_delay_samples": positive_samples,
+        "weather_positive_samples": weather_positive_samples,
         "mae": round(mae, 3),
+        "baseline_mae": round(baseline_mae, 3),
         "is_ml_ready": is_ml_ready,
         "feature_cols": FEATURE_COLS,
     }
-    METADATA_OUTPUT_PATH.write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False))
     print("学習完了:", json.dumps(metadata, ensure_ascii=False))
     return metadata
 
 
 if __name__ == "__main__":
-    train_and_evaluate()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="遅延予測モデルの学習")
+    parser.add_argument("--data", type=Path, default=RAW_PARQUET_PATH)
+    parser.add_argument("--model-out", type=Path, default=MODEL_OUTPUT_PATH)
+    parser.add_argument("--metadata-out", type=Path, default=METADATA_OUTPUT_PATH)
+    args = parser.parse_args()
+    train_and_evaluate(args.data, args.model_out, args.metadata_out)

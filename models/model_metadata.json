@@ -1,9 +1,11 @@
 {
-  "total_samples": 787,
+  "total_samples": 803,
   "excluded_non_weather_samples": 13,
-  "positive_delay_samples": 343,
-  "mae": 7.952,
-  "is_ml_ready": true,
+  "positive_delay_samples": 64,
+  "weather_positive_samples": 0,
+  "mae": 2.265,
+  "baseline_mae": 1.584,
+  "is_ml_ready": false,
   "feature_cols": [
     "precipitation",
     "wind_gusts_10m",

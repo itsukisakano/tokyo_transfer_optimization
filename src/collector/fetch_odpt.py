@@ -3,6 +3,7 @@ from dotenv import load_dotenv
 load_dotenv()
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone, timedelta
 import requests
 
@@ -31,13 +32,39 @@ def classify_delay_cause(status: str, text: str) -> str:
     return "unknown"
 
 
-def extract_delay_minutes(text: str) -> int:
-    """Extract estimated delay minutes from Japanese announcement text."""
-    if not text:
+# 「１５分以上の遅延はありません」「遅れは発生していません」のような否定文
+NEGATED_DELAY_PATTERN = re.compile(
+    r"(遅延|遅れ)\s*(は|が|も)?\s*"
+    r"(ありません|ございません|発生していません|出ていません|生じていません|ない)"
+)
+SUSPENSION_KEYWORDS = ("見合わせ", "運休")
+
+
+def normalize_text(text: str | None) -> str:
+    """NFKC-normalize so that full-width digits (１５) become ASCII (15)."""
+    return unicodedata.normalize("NFKC", str(text)) if text else ""
+
+
+def is_negated_delay_text(text: str | None) -> bool:
+    """True if the text explicitly says there is no delay."""
+    return bool(NEGATED_DELAY_PATTERN.search(normalize_text(text)))
+
+
+def extract_delay_minutes(text: str, status: str = "") -> int:
+    """Extract estimated delay minutes from Japanese announcement text.
+
+    Returns 0 when the status is normal operation or the text negates a delay
+    (e.g. 「現在、１５分以上の遅延はありません」), and 999 for suspension.
+    """
+    text = normalize_text(text)
+    status = normalize_text(status)
+    if not text and not status:
         return 0
-    if "運転見合わせ" in text or "運休" in text:
+    if "平常" in status or "平常" in text or is_negated_delay_text(text):
+        return 0
+    if "運転見合わせ" in text or "運休" in text or any(k in status for k in SUSPENSION_KEYWORDS):
         return 999  # Sentinel value for service suspension
-    match = re.search(r"(\d+)\s*分", text)
+    match = re.search(r"([0-9]+)\s*分", text)
     return int(match.group(1)) if match else 0
 
 
@@ -67,7 +94,7 @@ def fetch_tokyo_train_info(access_token: str | None = None) -> list[dict]:
             text_ja = text_obj.get("ja", "") if isinstance(text_obj, dict) else str(text_obj)
 
             cause = classify_delay_cause(status_ja, text_ja)
-            delay_min = extract_delay_minutes(text_ja)
+            delay_min = extract_delay_minutes(text_ja, status_ja)
 
             records.append({
                 "fetched_at_jst": fetched_at,
