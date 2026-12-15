@@ -144,17 +144,16 @@ if origin == dest:
     st.warning("出発駅と到着駅には異なる駅を選択してください。")
 else:
     try:
-        route_normal = router.find_optimal_route(origin, dest, predicted_delays={}, risk_aversion=0.0)
+        # 通常ルート = 平常時の最短経路。期待時間は router が最適ルートと同じ数え方で計算する
+        route_normal = router.find_optimal_route(
+            origin, dest, predicted_delays=jp_delays, risk_aversion=risk_aversion, optimize_for_delay=False
+        )
         route_opt = router.find_optimal_route(origin, dest, predicted_delays=jp_delays, risk_aversion=risk_aversion)
 
         col1, col2 = st.columns(2)
         with col1:
             st.subheader("⏱️ 通常の最短ルート（遅延未考慮）")
-            # 通常ルートを今回の天候下で走った場合の期待所要時間を再計算
-            normal_risk_penalty = sum(
-                jp_delays.get(line, 0.0) * risk_aversion * 0.5 for line in route_normal["used_lines"]
-            )
-            normal_expected_under_weather = round(route_normal["base_minutes"] + normal_risk_penalty, 1)
+            normal_expected_under_weather = route_normal["expected_minutes"]
             st.metric(
                 label="天候リスク込み期待所要時間",
                 value=f"{normal_expected_under_weather} 分",
