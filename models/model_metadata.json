@@ -1,10 +1,10 @@
 {
-  "total_samples": 803,
-  "excluded_non_weather_samples": 13,
-  "positive_delay_samples": 64,
+  "total_samples": 1168,
+  "excluded_non_weather_samples": 16,
+  "positive_delay_samples": 99,
   "weather_positive_samples": 0,
-  "mae": 2.265,
-  "baseline_mae": 1.584,
+  "mae": 1.944,
+  "baseline_mae": 1.154,
   "is_ml_ready": false,
   "feature_cols": [
     "precipitation",
