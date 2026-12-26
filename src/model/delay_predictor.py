@@ -42,6 +42,35 @@ LINE_PROFILES: Dict[str, LineVulnerability] = {
 
 DEFAULT_PROFILE = LineVulnerability(0.50, 0, 0.8, 0.8)
 
+RAILWAY_ID_PREFIX = "odpt.Railway:"
+SUSPENSION_KEYWORDS = ("見合わせ", "運休", "不通")
+DELAY_KEYWORDS = ("遅延", "遅れ", "ダイヤ乱れ")
+
+
+def normalize_railway_id(railway_id: Optional[str]) -> str:
+    """ODPT の "odpt.Railway:TokyoMetro.Ginza" を LINE_PROFILES のキー "TokyoMetro.Ginza" にそろえる。"""
+    rid = str(railway_id or "")
+    return rid[len(RAILWAY_ID_PREFIX):] if rid.startswith(RAILWAY_ID_PREFIX) else rid
+
+
+def get_line_profile(railway_id: Optional[str]) -> LineVulnerability:
+    return LINE_PROFILES.get(normalize_railway_id(railway_id), DEFAULT_PROFILE)
+
+
+def build_realtime_statuses(odpt_records: list) -> Dict[str, str]:
+    """fetch_tokyo_train_info() の結果を {路線キー: 運行状況} に変換する。
+
+    本文(text_ja)は平常時でも「１５分以上の遅延はありません」と書かれるため使わず、
+    運行状況(status_ja)だけを見る。平常運転の路線は含めない。
+    """
+    statuses: Dict[str, str] = {}
+    for rec in odpt_records:
+        line = normalize_railway_id(rec.get("railway_id"))
+        status = str(rec.get("status_ja") or "").strip()
+        if line and status and "平常" not in status:
+            statuses[line] = status
+    return statuses
+
 
 class TransitDelayPredictor:
     """学習済みMLモデルとドメイン知見ベースラインを自動切り替えするハイブリッド遅延予測器"""
@@ -103,12 +132,12 @@ class TransitDelayPredictor:
         realtime_status_text: str = "",
         target_dt: Optional[datetime] = None,
     ) -> float:
-        profile = LINE_PROFILES.get(railway, DEFAULT_PROFILE)
+        profile = get_line_profile(railway)
 
         # 1. 確定済みの運行見合わせ・運休は最優先でペナルティ付与
-        if any(k in realtime_status_text for k in ["見合わせ", "運休", "不通"]):
+        if any(k in realtime_status_text for k in SUSPENSION_KEYWORDS):
             return 60.0
-        base_realtime_delay = 15.0 if "遅延" in realtime_status_text else 0.0
+        base_realtime_delay = 15.0 if any(k in realtime_status_text for k in DELAY_KEYWORDS) else 0.0
 
         # 2. MLモデルが有効な場合は学習済みRandomForestで予測、未達ならベースラインへフォールバック
         if self.is_ml_ready and self.model is not None:
@@ -137,6 +166,7 @@ class TransitDelayPredictor:
         realtime_statuses: Optional[Dict[str, str]] = None,
     ) -> Dict[str, float]:
         realtime_statuses = realtime_statuses or {}
+        realtime_statuses = {normalize_railway_id(k): v for k, v in realtime_statuses.items()}
         all_lines = set(LINE_PROFILES.keys()) | set(realtime_statuses.keys())
         return {
             line: self.predict_line_delay(
