@@ -5,7 +5,7 @@ import streamlit as st
 
 from src.collector.fetch_weather import fetch_tokyo_weather
 from src.collector.fetch_odpt import fetch_tokyo_train_info
-from src.model.delay_predictor import TransitDelayPredictor
+from src.model.delay_predictor import TransitDelayPredictor, build_realtime_statuses
 from src.optimizer.router import TransitRouter
 
 st.set_page_config(
@@ -49,12 +49,7 @@ def load_engines():
 def get_live_conditions():
     weather = fetch_tokyo_weather()
     try:
-        odpt_rows = fetch_tokyo_train_info()
-        statuses = {
-            r.get("railway", ""): r.get("status_text", "")
-            for r in odpt_rows
-            if r.get("railway")
-        }
+        statuses = build_realtime_statuses(fetch_tokyo_train_info())
     except Exception:
         statuses = {}
     return weather, statuses

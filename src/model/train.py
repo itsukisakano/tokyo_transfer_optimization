@@ -7,31 +7,12 @@ from sklearn.metrics import mean_absolute_error
 from sklearn.model_selection import train_test_split
 
 from src.collector.fetch_odpt import is_negated_delay_text, normalize_text
+from src.model.delay_predictor import get_line_profile
 
 RAW_PARQUET_PATH = Path("data/raw/tokyo_transit_weather.parquet")
 MODEL_OUTPUT_PATH = Path("models/delay_model.joblib")
 METADATA_OUTPUT_PATH = Path("models/model_metadata.json")
 
-LINE_STRUCTURE = {
-    "JR-East.ChuoRapid": (0.85, 1),
-    "JR-East.Yamanote": (0.75, 0),
-    "JR-East.KeihinTohokuNegishi": (0.80, 1),
-    "JR-East.SobuRapid": (0.70, 1),
-    "JR-East.SaikyoKawagoe": (0.85, 1),
-    "TokyoMetro.Ginza": (0.05, 0),
-    "TokyoMetro.Marunouchi": (0.10, 0),
-    "TokyoMetro.Hibiya": (0.15, 0),
-    "TokyoMetro.Tozai": (0.35, 1),
-    "TokyoMetro.Chiyoda": (0.10, 0),
-    "TokyoMetro.Yurakucho": (0.15, 0),
-    "TokyoMetro.Hanzomon": (0.05, 0),
-    "TokyoMetro.Namboku": (0.05, 0),
-    "TokyoMetro.Fukutoshin": (0.05, 0),
-    "Toei.Asakusa": (0.05, 0),
-    "Toei.Mita": (0.20, 0),
-    "Toei.Shinjuku": (0.25, 1),
-    "Toei.Oedo": (0.00, 0),
-}
 
 FEATURE_COLS = [
     "precipitation",
@@ -109,9 +90,10 @@ def build_features(df: pd.DataFrame) -> pd.DataFrame:
 
     railway_col = next((c for c in df.columns if "railway" in c.lower()), None)
     if railway_col:
-        structures = df[railway_col].map(lambda r: LINE_STRUCTURE.get(str(r), (0.5, 0)))
-        feat["elevated_ratio"] = [s[0] for s in structures]
-        feat["river_bridge_flag"] = [s[1] for s in structures]
+        # データの railway_id は "odpt.Railway:..." 付きなので、推論側と同じ関数で路線を引く
+        profiles = df[railway_col].map(get_line_profile)
+        feat["elevated_ratio"] = [p.elevated_ratio for p in profiles]
+        feat["river_bridge_flag"] = [p.river_bridge_flag for p in profiles]
     else:
         feat["elevated_ratio"] = 0.5
         feat["river_bridge_flag"] = 0
